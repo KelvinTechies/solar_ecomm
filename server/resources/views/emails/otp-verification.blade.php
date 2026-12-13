@@ -287,6 +287,7 @@
                 <div class="otp-label">Your Verification Code</div>
                 <div class="otp-code">{{$otp}}</div>
                 <div class="otp-timer">⏰ Expires in 10 minutes</div>
+                <a href="{{$verificationUrl}}" style="display:inline-block;margin-top:22px;padding:13px 22px;background:#1976d2;color:#fff;text-decoration:none;border-radius:8px;font-weight:700;">Verify Email</a>
             </div>
 
             <div class="instructions">

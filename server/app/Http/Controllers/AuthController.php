@@ -23,10 +23,27 @@ class AuthController extends Controller
     public function register(Request $request): JsonResponse
     {
         try {
+            $email = strtolower(trim((string) $request->email));
+            $request->merge(['email' => $email]);
+
+            $blockedDomains = [
+                'example.com', 'example.net', 'example.org', 'test.com',
+                'invalid', 'localhost', 'invalid.local', 'test.local',
+            ];
+            $domain = str_contains($email, '@') ? substr(strrchr($email, '@'), 1) : '';
+
+            if (in_array($domain, $blockedDomains, true)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'This email address is not allowed.',
+                    'errors' => ['email' => ['Use a valid personal or business email address.']],
+                ], 422);
+            }
+
             $validator = Validator::make($request->all(), [
                 'name' => 'required|string|max:255',
-                'email' => 'required|string|email|max:255|unique:users',
-                'password' => 'required|string|confirmed',
+                'email' => 'required|string|email:rfc|max:255|unique:users,email',
+                'password' => 'required|string|min:12|confirmed',
                 'password_confirmation' => 'required',
             ]);
 
@@ -39,31 +56,28 @@ class AuthController extends Controller
             }
 
             $user = User::create([
-                'name' => $request->name,
-                'email' => $request->email,
+                'name' => trim((string) $request->name),
+                'email' => $email,
                 'password' => Hash::make($request->password),
             ]);
 
- 
-            $otp = $this->sendOtp($user->id);
-            $token = $user->createToken('auth_token')->plainTextToken;
+            $this->sendOtp($user->id);
 
             return response()->json([
                 'status' => 'success',
-                'message' => 'User registered successfully',
+                'message' => 'Registration successful. Check your email for a verification code.',
                 'data' => [
                     'user' => $user,
-                    'token' => $token,
-                    'token_type' => 'Bearer'
+                    'verification_required' => true,
                 ]
             ], 201);
-            
+
         } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::error('Registration failed', ['error' => $e->getMessage()]);
             return response()->json([
                 'status' => 'error',
                 'message' => 'Registration failed',
-                //'error' => $e->getMessage()
-                'error'=>"An error occured"
+                'error' => 'An error occurred'
             ], 500);
         }
     }
@@ -71,19 +85,59 @@ class AuthController extends Controller
     // User Login
     public function login(Request $request): JsonResponse
     {
+        $request->merge(['email' => strtolower(trim((string) $request->email))]);
+
         $credentials = $request->validate([
             'email' => 'required|email',
             'password' => 'required'
         ]);
 
+        $attemptKey = 'login_attempts:' . strtolower($credentials['email']) . ':' . $request->ip();
+        $lockedUntilKey = $attemptKey . ':locked_until';
+
+        if ($lockedUntil = \Illuminate\Support\Facades\Cache::get($lockedUntilKey)) {
+            $seconds = now()->diffInSeconds(Carbon::parse($lockedUntil), false);
+            if ($seconds > 0) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Too many login attempts. Try again later.',
+                ], 429);
+            }
+            \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
+        }
+
         if (!Auth::attempt($credentials)) {
+            $attempts = (int) \Illuminate\Support\Facades\Cache::get($attemptKey, 0) + 1;
+            \Illuminate\Support\Facades\Cache::put($attemptKey, $attempts, now()->addMinutes(15));
+
+            if ($attempts >= 5) {
+                \Illuminate\Support\Facades\Cache::put($lockedUntilKey, now()->addMinutes(15), now()->addMinutes(15));
+                \Illuminate\Support\Facades\Cache::forget($attemptKey);
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Too many login attempts. Try again after 15 minutes.',
+                ], 429);
+            }
+
             return response()->json([
                 'status' => 'error',
-                'message' => 'Invalid credentials'
+                'message' => 'Invalid credentials',
             ], 401);
         }
 
         $user = Auth::user();
+
+        if (! $user->email_verified_at) {
+            Auth::logout();
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Please verify your email address before logging in.',
+                'verification_required' => true,
+            ], 403);
+        }
+
+        \Illuminate\Support\Facades\Cache::forget($attemptKey);
+        \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
         $token = $user->createToken('auth_token')->plainTextToken;
 
         return response()->json([
@@ -207,44 +261,39 @@ class AuthController extends Controller
 
     public function forgotPassword(Request $request)
     {
-        try {
-            $request->validate([
-                'email' => 'required|email|exists:users,email'
-            ]);
+        $validator = Validator::make($request->all(), [
+            'email' => 'required|email',
+        ]);
 
-            // Generate random token
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Please enter a valid email address.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $email = strtolower(trim((string) $request->email));
+        $user = User::where('email', $email)->first();
+
+        if ($user) {
             $token = Str::random(64);
 
-            // Store token in password_resets table
-            DB::table('password_resets')->insert([
-                'email' => $request->email,
-                'token' => $token,
-                'created_at' => Carbon::now()
-            ]);
+            DB::table('password_resets')->updateOrInsert(
+                ['email' => $email],
+                ['token' => $token, 'created_at' => Carbon::now()] 
+            );
 
-            // Send password reset email
-            Mail::to($request->email)->send(new ResetPasswordMail([
+            Mail::to($email)->send(new ResetPasswordMail([
                 'token' => $token,
-                'email' => $request->email
+                'email' => $email,
             ]));
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Password reset link sent to your email'
-            ]);
-        } catch (ValidationException $e) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Email not found in our records',
-                'errors' => $e->errors()
-            ], 422);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to send reset link',
-                'error' => $e->getMessage()
-            ], 500);
         }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'If the email is registered, password reset instructions have been sent.',
+        ]);
     }
 
     public function resetPassword(Request $request)
@@ -252,7 +301,7 @@ class AuthController extends Controller
         try {
             $request->validate([
                 'email' => 'required|email|exists:users',
-                'password' => 'required|string|confirmed',
+                'password' => 'required|string|min:12|confirmed',
                 'password_confirmation' => 'required',
                 'token' => 'required|string'
             ]);
@@ -319,7 +368,7 @@ class AuthController extends Controller
 private function sendOtp($userId): string
 {
     // Generate a 6-digit OTP (matching your validation)
-    $otp = str_pad(random_int(1000, 9999), 4, '0', STR_PAD_LEFT);
+    $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
     
     // Store OTP in database or cache
     \Illuminate\Support\Facades\Cache::put("otp_user_{$userId}", $otp, now()->addMinutes(10));
@@ -371,48 +420,74 @@ private function sendOtp($userId): string
         try {
             $validator = Validator::make($request->all(), [
                 'user_id' => 'required|integer|exists:users,id',
-                'otp' => 'required|string'
+                'otp' => 'required|string|size:6'
             ]);
 
             if ($validator->fails()) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Validation failed',
+                    'message' => 'Please enter a valid 6-digit verification code.',
                     'errors' => $validator->errors()
                 ], 422);
             }
 
-            $userId = $request->user_id;
-            $inputOtp = $request->otp;
-            
-            // Get stored OTP from cache
+            $userId = (int) $request->user_id;
+            $inputOtp = (string) $request->otp;
+            $attemptKey = "otp_verify_attempts:{$userId}";
+            $lockedUntilKey = "{$attemptKey}:locked_until";
+
+            if ($lockedUntil = \Illuminate\Support\Facades\Cache::get($lockedUntilKey)) {
+                $seconds = now()->diffInSeconds(Carbon::parse($lockedUntil), false);
+                if ($seconds > 0) {
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => 'Too many incorrect OTP attempts. Try again after 15 minutes.',
+                    ], 429);
+                }
+                \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
+            }
+
             $storedOtp = \Illuminate\Support\Facades\Cache::get("otp_user_{$userId}");
 
-            if (!$storedOtp) {
+            if (! $storedOtp) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'OTP expired or not found'
+                    'message' => 'Your verification code has expired. Resend it and try again.'
                 ], 404);
             }
 
-            if ($storedOtp !== $inputOtp) {
+            if (! hash_equals((string) $storedOtp, $inputOtp)) {
+                $attempts = (int) \Illuminate\Support\Facades\Cache::get($attemptKey, 0) + 1;
+                \Illuminate\Support\Facades\Cache::put($attemptKey, $attempts, now()->addMinutes(15));
+
+                if ($attempts >= 5) {
+                    \Illuminate\Support\Facades\Cache::put($lockedUntilKey, now()->addMinutes(15), now()->addMinutes(15));
+                    \Illuminate\Support\Facades\Cache::forget($attemptKey);
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => 'Too many incorrect OTP attempts. Try again after 15 minutes.',
+                    ], 429);
+                }
+
+                $remaining = 5 - $attempts;
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Invalid OTP'
+                    'message' => "Invalid verification code. {$remaining} attempt(s) remaining.",
+                    'remaining_attempts' => $remaining,
                 ], 400);
             }
 
-            // Mark email as verified
             $user = User::findOrFail($userId);
             $user->email_verified_at = now();
             $user->save();
 
-            // Remove OTP from cache
             \Illuminate\Support\Facades\Cache::forget("otp_user_{$userId}");
+            \Illuminate\Support\Facades\Cache::forget($attemptKey);
+            \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
 
             return response()->json([
                 'status' => 'success',
-                'message' => 'Email verified successfully',
+                'message' => 'Email verified successfully. You can now log in.',
                 'data' => [
                     'user' => [
                         'id' => $user->id,
@@ -424,15 +499,10 @@ private function sendOtp($userId): string
             ], 200);
 
         } catch (\Exception $e) {
-            \Illuminate\Support\Facades\Log::error('OTP verification failed', [
-                'error' => $e->getMessage(),
-                'request_data' => $request->all()
-            ]);
-
+            \Illuminate\Support\Facades\Log::error('OTP verification failed', ['error' => $e->getMessage()]);
             return response()->json([
                 'status' => 'error',
                 'message' => 'OTP verification failed',
-                'error' => config('app.debug') ? $e->getMessage() : 'An error occurred'
             ], 500);
         }
     }
@@ -469,8 +539,10 @@ private function sendOtp($userId): string
                 ], 400);
             }
 
-            // Generate new OTP
-            $otp = $this->sendOtp($userId);
+            // Generate new OTP and reset wrong-attempt counters.
+            $this->sendOtp((int) $userId);
+            \Illuminate\Support\Facades\Cache::forget("otp_verify_attempts:" . (int) $userId);
+            \Illuminate\Support\Facades\Cache::forget("otp_verify_attempts:" . (int) $userId . ":locked_until");
 
             return response()->json([
                 'status' => 'success',
@@ -498,48 +570,45 @@ private function sendOtp($userId): string
 
 public function MobileForgotPassword(Request $request)
 {
-    try {
-        $request->validate([
-            'email' => 'required|email|exists:users,email'
-        ]);
+    $validator = Validator::make($request->all(), [
+        'email' => 'required|email',
+    ]);
 
-        // Generate random 6-digit OTP
-        $token = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-        
-        // Store OTP in password_resets table or create a custom table
+    if ($validator->fails()) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Please enter a valid email address.',
+            'errors' => $validator->errors(),
+        ], 422);
+    }
+
+    $email = strtolower(trim((string) $request->email));
+    $user = User::where('email', $email)->first();
+
+    if ($user) {
+        $token = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+
         DB::table('password_reset_otps')->updateOrInsert(
-            ['email' => $request->email],
+            ['email' => $email],
             [
-                'email' => $request->email,
+                'email' => $email,
                 'otp' => $token,
                 'created_at' => Carbon::now(),
-                'expires_at' => Carbon::now()->addMinutes(10), // OTP expires in 10 minutes
+                'expires_at' => Carbon::now()->addMinutes(10),
+                'verified_at' => null,
             ]
         );
-        
-        // Send password reset email with OTP
-        Mail::to($request->email)->send(new MobileOTP([
-            'token' => $token,
-            'email' => $request->email
-        ]));
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'An OTP was sent to your email'
-        ]);
-    } catch (ValidationException $e) {
-        return response()->json([
-            'status' => 'error',
-            'message' => 'Email not found in our records',
-            'errors' => $e->errors()
-        ], 422);
-    } catch (\Exception $e) {
-        return response()->json([
-            'status' => 'error',
-            'message' => 'Failed to send reset OTP',
-            'error' => $e->getMessage()
-        ], 500);
+        Mail::to($email)->send(new MobileOTP([
+            'token' => $token,
+            'email' => $email,
+        ]));
     }
+
+    return response()->json([
+        'status' => 'success',
+        'message' => 'If the email is registered, a reset OTP has been sent.',
+    ]);
 }
 
 /**
@@ -547,54 +616,77 @@ public function MobileForgotPassword(Request $request)
  */
 public function MobileVerifyResetOtp(Request $request)
 {
-    try {
-        $request->validate([
-            'email' => 'required|email',
-            'otp' => 'required|string|size:6'
-        ]);
+    $validator = Validator::make($request->all(), [
+        'email' => 'required|email',
+        'otp' => 'required|string|size:6',
+    ]);
 
-        // Check if OTP exists and is not expired
-        $resetRecord = DB::table('password_reset_otps')
-            ->where('email', $request->email)
-            ->where('otp', $request->otp)
-            ->where('expires_at', '>', Carbon::now())
-            ->first();
+    if ($validator->fails()) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Please enter a valid 6-digit OTP.',
+            'errors' => $validator->errors(),
+        ], 422);
+    }
 
-        if (!$resetRecord) {
+    $email = strtolower(trim((string) $request->email));
+    $attemptKey = 'mobile_reset_attempts:' . $email;
+    $lockedUntilKey = $attemptKey . ':locked_until';
+
+    if ($lockedUntil = \Illuminate\Support\Facades\Cache::get($lockedUntilKey)) {
+        $seconds = now()->diffInSeconds(Carbon::parse($lockedUntil), false);
+        if ($seconds > 0) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Invalid or expired OTP'
-            ], 422);
+                'message' => 'Too many incorrect OTP attempts. Try again after 15 minutes.',
+            ], 429);
+        }
+        \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
+    }
+
+    $resetRecord = DB::table('password_reset_otps')
+        ->where('email', $email)
+        ->where('otp', (string) $request->otp)
+        ->where('expires_at', '>', Carbon::now())
+        ->first();
+
+    if (! $resetRecord) {
+        $attempts = (int) \Illuminate\Support\Facades\Cache::get($attemptKey, 0) + 1;
+        \Illuminate\Support\Facades\Cache::put($attemptKey, $attempts, now()->addMinutes(15));
+
+        if ($attempts >= 5) {
+            \Illuminate\Support\Facades\Cache::put($lockedUntilKey, now()->addMinutes(15), now()->addMinutes(15));
+            \Illuminate\Support\Facades\Cache::forget($attemptKey);
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Too many incorrect OTP attempts. Try again after 15 minutes.',
+            ], 429);
         }
 
-        // Mark OTP as verified (optional - add verified_at column)
-        DB::table('password_reset_otps')
-            ->where('email', $request->email)
-            ->where('otp', $request->otp)
-            ->update(['verified_at' => Carbon::now()]);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'OTP verified successfully',
-            'data' => [
-                'email' => $request->email,
-                'verified' => true
-            ]
-        ]);
-
-    } catch (ValidationException $e) {
+        $remaining = 5 - $attempts;
         return response()->json([
             'status' => 'error',
-            'message' => 'Validation failed',
-            'errors' => $e->errors()
+            'message' => "Invalid or expired OTP. {$remaining} attempt(s) remaining.",
+            'remaining_attempts' => $remaining,
         ], 422);
-    } catch (\Exception $e) {
-        return response()->json([
-            'status' => 'error',
-            'message' => 'OTP verification failed',
-            'error' => $e->getMessage()
-        ], 500);
     }
+
+    DB::table('password_reset_otps')
+        ->where('email', $email)
+        ->where('otp', (string) $request->otp)
+        ->update(['verified_at' => Carbon::now()]);
+
+    \Illuminate\Support\Facades\Cache::forget($attemptKey);
+    \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
+
+    return response()->json([
+        'status' => 'success',
+        'message' => 'OTP verified successfully',
+        'data' => [
+            'email' => $email,
+            'verified' => true,
+        ],
+    ]);
 }
 
 /**
@@ -606,7 +698,7 @@ public function MobileResetPassword(Request $request)
         $request->validate([
             'email' => 'required|email|exists:users,email',
             'otp' => 'required|string|size:6',
-            'password' => 'required|string|min:8|confirmed'
+            'password' => 'required|string|min:12|confirmed'
         ]);
 
         // Verify OTP is valid and not expired
@@ -747,7 +839,7 @@ public function deleteByEmail(Request $request): JsonResponse
         }
 
         $user = User::where('email', $request->email)->first();
-        
+
         if (!$user) {
             return response()->json([
                 'status' => 'error',
@@ -755,10 +847,7 @@ public function deleteByEmail(Request $request): JsonResponse
             ], 404);
         }
 
-        // Delete all user tokens
         $user->tokens()->delete();
-        
-        // Delete the user
         $user->delete();
 
         return response()->json([
@@ -774,4 +863,6 @@ public function deleteByEmail(Request $request): JsonResponse
         ], 500);
     }
 }
+
+// End of AuthController
 }

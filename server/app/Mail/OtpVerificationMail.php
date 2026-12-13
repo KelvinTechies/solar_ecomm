@@ -9,6 +9,7 @@ use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
 use App\Models\User;
+use Illuminate\Support\Facades\URL;
 
 class OtpVerificationMail extends Mailable
 {
@@ -16,6 +17,7 @@ class OtpVerificationMail extends Mailable
 
     public $user;
     public $otp;
+    public $verificationUrl;
 
     /**
      * Create a new message instance.
@@ -24,6 +26,19 @@ class OtpVerificationMail extends Mailable
     {
         $this->user = $user;
         $this->otp = $otp;
+        $this->verificationUrl = $this->generateVerificationUrl($user);
+    }
+
+    /**
+     * Generate the temporary signed verification URL.
+     */
+    protected function generateVerificationUrl(User $user): string
+    {
+        return URL::temporarySignedRoute(
+            'email.verify.otp',
+            now()->addMinutes(30),
+            ['user' => $user->id, 'otp' => $this->otp]
+        );
     }
 
     /**
@@ -46,6 +61,7 @@ class OtpVerificationMail extends Mailable
             with: [
                 'user' => $this->user,
                 'otp' => $this->otp,
+                'verificationUrl' => $this->verificationUrl,
             ],
         );
     }
