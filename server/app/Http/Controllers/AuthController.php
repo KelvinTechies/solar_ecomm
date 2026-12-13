@@ -288,10 +288,13 @@ class AuthController extends Controller
             $user->password = Hash::make($request->password);
             $user->save();
 
+            // Revoke existing sessions/tokens after a password change.
+            $user->tokens()->delete();
+
             // Delete the reset record
             DB::table('password_resets')
-            ->where('email', $request->email)
-            ->delete();
+                ->where('email', $request->email)
+                ->delete();
 
             return response()->json([
                 'status' => 'success',
@@ -347,7 +350,6 @@ private function sendOtp($userId): string
         \Illuminate\Support\Facades\Log::info('OTP email sent successfully', [
             'user_id' => $userId,
             'email' => $user->email,
-            'otp' => $otp // Remove this in production for security
         ]);
         
     } catch (\Exception $e) {

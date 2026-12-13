@@ -27,6 +27,7 @@ class User extends Authenticatable
         'wallet_balance',
         'apple_id',
         'google_id',
+        'role',
     ];
 
     /**
@@ -50,5 +51,13 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
         ];
+    }
+
+    /**
+     * Check if the user has admin role.
+     */
+    public function isAdmin(): bool
+    {
+        return $this->role === 'admin';
     }
 }

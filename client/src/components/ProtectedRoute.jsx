@@ -1,20 +1,32 @@
 import { Navigate, Outlet } from "react-router-dom";
-import { useSelector } from "react-redux";
-import { selectAuthLoading, selectIsAuthenticated } from "../reducx/authSlice";
-import Spinner from "./Spinner";
-import { FetchCsrfToken } from "../services/api";
+import { useEffect, useState } from "react";
+import api from "../services/api";
 
 // Protected Route wrapper component
 const ProtectedRoute = () => {
-  const isAuthenticated = useSelector(selectIsAuthenticated);
-  // const isLoading = useSelector(selectAuthLoading);
-FetchCsrfToken()
-  // Show loading state while checking authentication
-  // if (isLoading) {
-  //   return <div><Spinner /></div>;
-  // }
-  // You can replace this with a proper loading component
+  const [status, setStatus] = useState("checking");
 
-  return isAuthenticated ? <Outlet /> : <Navigate to="/login" />;
+  useEffect(() => {
+    let active = true;
+
+    api.get("/api/user")
+      .then((response) => {
+        if (!active) return;
+        const role = response.data?.data?.role;
+        setStatus(role === "admin" ? "allowed" : "forbidden");
+      })
+      .catch(() => {
+        if (active) setStatus("forbidden");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (status === "checking") return null;
+  if (status === "allowed") return <Outlet />;
+  return <Navigate to="/login" replace />;
 };
-export default ProtectedRoute
+
+export default ProtectedRoute;
