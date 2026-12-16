@@ -152,6 +152,7 @@ class AuthController extends Controller
                 'message' => $message,
                 'verification_required' => true,
                 'email_sent' => $sent,
+                'user_id' => $user->id,
             ], 403);
         }
 
@@ -384,10 +385,35 @@ class AuthController extends Controller
     }
     
     
+private function generateAlphanumericOtp(int $length = 6): string
+{
+    $upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    $lower = 'abcdefghijklmnopqrstuvwxyz';
+    $digits = '0123456789';
+    $all = $upper . $lower . $digits;
+
+    $chars = [
+        $upper[random_int(0, strlen($upper) - 1)],
+        $lower[random_int(0, strlen($lower) - 1)],
+        $digits[random_int(0, strlen($digits) - 1)],
+    ];
+
+    for ($i = 3; $i < $length; $i++) {
+        $chars[] = $all[random_int(0, strlen($all) - 1)];
+    }
+
+    for ($i = count($chars) - 1; $i > 0; $i--) {
+        $j = random_int(0, $i);
+        [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
+    }
+
+    return implode('', $chars);
+}
+
 private function sendOtp($userId): bool
 {
-    // Generate a 6-digit OTP (matching your validation)
-    $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    // Generate a 6-character case-sensitive alphanumeric OTP
+    $otp = $this->generateAlphanumericOtp(6);
     
     // Store OTP in database or cache
     \Illuminate\Support\Facades\Cache::put("otp_user_{$userId}", $otp, now()->addMinutes(10));
@@ -433,19 +459,19 @@ private function sendOtp($userId): bool
         try {
             $validator = Validator::make($request->all(), [
                 'user_id' => 'required|integer|exists:users,id',
-                'otp' => 'required|string|size:6'
+                'otp' => ['required', 'string', 'size:6', 'regex:/^[a-zA-Z0-9]{6}$/'],
             ]);
 
             if ($validator->fails()) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Please enter a valid 6-digit verification code.',
+                    'message' => 'Please enter a valid 6-character alphanumeric verification code.',
                     'errors' => $validator->errors()
                 ], 422);
             }
 
             $userId = (int) $request->user_id;
-            $inputOtp = (string) $request->otp;
+            $inputOtp = trim((string) $request->otp);
             $attemptKey = "otp_verify_attempts:{$userId}";
             $lockedUntilKey = "{$attemptKey}:locked_until";
 

@@ -295,7 +295,7 @@
                 <ol>
                     <li>Open the SolarVast app on your device</li>
                     <li>Navigate to the email verification screen</li>
-                    <li>Enter the 6-digit code shown above</li>
+                    <li>Enter the 6-character code shown above (case-sensitive)</li>
                     <li>Click "Verify" to complete your registration</li>
                 </ol>
             </div>
