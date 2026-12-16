@@ -10,7 +10,9 @@ export const register = createAsyncThunk(
       localStorage.setItem('token', response.data.data.token);
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response.data);
+      return rejectWithValue(
+        error.response?.data || { message: 'Registration failed. Please try again.' }
+      );
     }
   }
 );
@@ -23,7 +25,9 @@ export const login = createAsyncThunk(
       localStorage.setItem('token', response.data.data.token);
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response.data);
+      return rejectWithValue(
+        error.response?.data || { message: 'Login failed. Please try again.' }
+      );
     }
   }
 );

@@ -9,6 +9,8 @@ use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\URL;
 
 class OtpVerificationMail extends Mailable
@@ -30,14 +32,37 @@ class OtpVerificationMail extends Mailable
     }
 
     /**
-     * Generate the temporary signed verification URL.
+     * Generate an encrypted, single-use, temporary signed verification URL
+     * without exposing user name, email, ID, or OTP in the link.
      */
     protected function generateVerificationUrl(User $user): string
     {
+        $previousJti = Cache::pull("email_verify_active_jti_{$user->id}");
+        if (is_string($previousJti) && $previousJti !== '') {
+            Cache::forget("email_verify_jti_{$previousJti}");
+        }
+
+        $jti = bin2hex(random_bytes(20));
+        $expiresAt = now()->addMinutes(30);
+
+        Cache::put(
+            "email_verify_jti_{$jti}",
+            ['user_id' => $user->id],
+            $expiresAt
+        );
+        Cache::put("email_verify_active_jti_{$user->id}", $jti, $expiresAt);
+
+        $encryptedPayload = Crypt::encryptString(json_encode([
+            'jti' => $jti,
+            'exp' => $expiresAt->timestamp,
+        ], JSON_THROW_ON_ERROR));
+
+        $urlSafeToken = rtrim(strtr(base64_encode($encryptedPayload), '+/', '-_'), '=');
+
         return URL::temporarySignedRoute(
             'email.verify.otp',
-            now()->addMinutes(30),
-            ['user' => $user->id, 'otp' => $this->otp]
+            $expiresAt,
+            ['token' => $urlSafeToken]
         );
     }
 

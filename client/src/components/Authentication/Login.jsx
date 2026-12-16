@@ -28,22 +28,17 @@ const Login = () => {
 
 const handleSubmit = async (e) => {
   e.preventDefault();
-setLloading(true)
+  setLloading(true);
   try {
     const resultAction = await dispatch(login({ email, password }));
 
-    // Check if login was successful using unwrap()
     if (login.fulfilled.match(resultAction)) {
-setLloading(false);
-
-      navigate("/dashboard"); // Also fixed typo in "dashbord"
+      navigate("/dashboard");
     }
-
   } catch (error) {
-    // Handle login error if needed
-setLloading(false);
-
     console.error("Login failed:", error);
+  } finally {
+    setLloading(false);
   }
 };
   const handleClearError = () => {
@@ -86,9 +81,9 @@ setLloading(false);
                 <button
                   type="submit"
                   className="btn btn-primary mt-3"
-                  disabled={loading}
+                  disabled={loading || l_loading}
                 >
-                  {l_loading ? "Please wait ..." : "Login"}
+                  {loading || l_loading ? "Please wait ..." : "Login"}
                 </button>
                 <div className="float-right align-items-center btn btn-info mt-3">
                   <NavLink to="/forgot-password" className="text-white">

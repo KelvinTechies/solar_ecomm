@@ -129,10 +129,29 @@ class AuthController extends Controller
 
         if (! $user->email_verified_at) {
             Auth::logout();
+
+            $cooldownKey = "otp_login_cooldown_{$user->id}";
+            $recentlySent = \Illuminate\Support\Facades\Cache::has($cooldownKey);
+            $sent = false;
+
+            if (! $recentlySent) {
+                $sent = $this->sendOtp($user->id);
+                if ($sent) {
+                    \Illuminate\Support\Facades\Cache::put($cooldownKey, true, now()->addSeconds(60));
+                }
+            }
+
+            $message = $recentlySent
+                ? 'Please verify your email address before logging in. Please check the verification email recently sent to your inbox.'
+                : ($sent
+                    ? 'Please verify your email address before logging in. A verification email has been sent to your inbox.'
+                    : 'Please verify your email address before logging in.');
+
             return response()->json([
                 'status' => 'error',
-                'message' => 'Please verify your email address before logging in.',
+                'message' => $message,
                 'verification_required' => true,
+                'email_sent' => $sent,
             ], 403);
         }
 
@@ -365,7 +384,7 @@ class AuthController extends Controller
     }
     
     
-private function sendOtp($userId): string
+private function sendOtp($userId): bool
 {
     // Generate a 6-digit OTP (matching your validation)
     $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -389,18 +408,13 @@ private function sendOtp($userId): string
             });
         }
         
-        // Remove or comment out the test email
-        // Mail::raw('Test email from SolarVast', function ($message) {
-        //     $message->to('iamkelvincole@gmail.com')
-        //            ->subject('Test Email');
-        // });
-        
         // Log successful email sending
         \Illuminate\Support\Facades\Log::info('OTP email sent successfully', [
             'user_id' => $userId,
             'email' => $user->email,
         ]);
-        
+
+        return true;
     } catch (\Exception $e) {
         // Log email sending failure
         \Illuminate\Support\Facades\Log::error('Failed to send OTP email', [
@@ -409,10 +423,9 @@ private function sendOtp($userId): string
             'error' => $e->getMessage()
         ]);
         
-        // Don't throw exception here to avoid breaking registration
+        // Don't throw exception here to avoid breaking registration/login response
+        return false;
     }
-    
-    return $otp;
 }
     
     public function verifyOtp(Request $request): JsonResponse
@@ -484,6 +497,11 @@ private function sendOtp($userId): string
             \Illuminate\Support\Facades\Cache::forget("otp_user_{$userId}");
             \Illuminate\Support\Facades\Cache::forget($attemptKey);
             \Illuminate\Support\Facades\Cache::forget($lockedUntilKey);
+
+            if ($activeJti = \Illuminate\Support\Facades\Cache::pull("email_verify_active_jti_{$userId}")) {
+                \Illuminate\Support\Facades\Cache::forget("email_verify_jti_{$activeJti}");
+                \Illuminate\Support\Facades\Cache::put("email_verify_used_{$activeJti}", true, now()->addMinutes(35));
+            }
 
             return response()->json([
                 'status' => 'success',
