@@ -39,6 +39,25 @@ Route::post('/resend-otp', [AuthController::class, 'resendOtp'])->middleware('th
 
 Route::get('/products', [ProductController::class, 'index']);
 Route::get('/images', [ImageController::class, 'index']);
+Route::get('/app-version', function () {
+    return response()->json([
+        'status' => 'success',
+        'data' => [
+            'android' => [
+                'version_name' => env('ANDROID_LATEST_VERSION', '1.0.2'),
+                'version_code' => (int) env('ANDROID_LATEST_VERSION_CODE', 50),
+                'store_url' => env('ANDROID_STORE_URL', 'https://play.google.com/store/apps/details?id=com.codewithsas.solarvast'),
+                'force_update' => filter_var(env('ANDROID_FORCE_UPDATE', false), FILTER_VALIDATE_BOOLEAN),
+            ],
+            'ios' => [
+                'version_name' => env('IOS_LATEST_VERSION', '1.0.2'),
+                'version_code' => (int) env('IOS_LATEST_BUILD_NUMBER', 50),
+                'store_url' => env('IOS_STORE_URL', 'https://apps.apple.com/search?term=SolarVast'),
+                'force_update' => filter_var(env('IOS_FORCE_UPDATE', false), FILTER_VALIDATE_BOOLEAN),
+            ],
+        ],
+    ]);
+});
 Route::get('/product/{id}', [ProductController::class, 'show']);
 Route::post('/order', [OrderController::class, 'store'])->middleware('throttle:10,1');
 Route::post('forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:5,1');

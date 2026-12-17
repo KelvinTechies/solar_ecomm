@@ -14,28 +14,33 @@ class ProductController extends Controller
     /**
      * Display a listing of products.
      */ 
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $products = Product::all()->map(function ($product) {
+        $query = Product::query();
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('description', 'like', "%{$search}%");
+            });
+        }
+
+        $products = $query->get()->map(function ($product) {
             $product->price = number_format($product->price, 2); // Formats price to 2 decimal places
             return $product;
         });
 
         if ($products->isEmpty()) {
             return response()->json([
-                'status' => 'failed',
-                'data' => "No Products"
-            ]);
-        }
-        if ($products) {
-            return response()->json([
                 'status' => 'success',
-                'data' => $products
+                'data' => []
             ]);
         }
 
-
-
+        return response()->json([
+            'status' => 'success',
+            'data' => $products
+        ]);
     }
 
     /**
